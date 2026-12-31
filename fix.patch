@@ -1,0 +1,126 @@
+diff --git a/config.go b/config.go
+index 6895a5e..5d59b3f 100644
+--- a/config.go
++++ b/config.go
+@@ -25,6 +25,7 @@ type Config struct {
+ 	onlyFiles       bool
+ 	onlyDirs        bool
+ 	allFiles        bool
++	decoration      string
+ }
+ 
+ func (c *Config) registerFlags(f *flag.FlagSet) {
+@@ -118,6 +119,8 @@ parseFile:
+ 		flags := flag.NewFlagSet("", flag.ContinueOnError)
+ 		flags.SetOutput(io.Discard)
+ 		c.registerFlags(flags)
++		flags.StringVar(&c.decoration, "decoration", "", `
++            How to decorate command output. Choices: none, plain, fancy.`)
+ 		if err := flags.Parse(parts); err != nil {
+ 			return nil, fmt.Errorf(errorf, err)
+ 		}
+diff --git a/config_test.go b/config_test.go
+index 4fb37a0..b9316c0 100644
+--- a/config_test.go
++++ b/config_test.go
+@@ -87,3 +87,38 @@ func TestReadConfigsBad(t *testing.T) {
+ 		}
+ 	}
+ }
++
++func TestReadConfigsDecoration(t *testing.T) {
++	configs, err := readConfigsFromReader(strings.NewReader("--decoration=none echo hi\n"), "test input")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got := configs[0].decoration; got != "none" {
++		t.Errorf("decoration = %q, want %q", got, "none")
++	}
++}
++
++func TestConfiguredDecoration(t *testing.T) {
++	tests := []struct {
++		name    string
++		configs []*Config
++		want    string
++		wantErr bool
++	}{
++		{name: "default", configs: []*Config{{}}, want: "plain"},
++		{name: "configured", configs: []*Config{{decoration: "none"}, {}}, want: "none"},
++		{name: "same value", configs: []*Config{{decoration: "fancy"}, {decoration: "fancy"}}, want: "fancy"},
++		{name: "conflict", configs: []*Config{{decoration: "none"}, {decoration: "fancy"}}, wantErr: true},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			got, err := configuredDecoration(tt.configs)
++			if (err != nil) != tt.wantErr {
++				t.Fatalf("configuredDecoration() error = %v, wantErr %v", err, tt.wantErr)
++			}
++			if err == nil && got != tt.want {
++				t.Errorf("configuredDecoration() = %q, want %q", got, tt.want)
++			}
++		})
++	}
++}
+diff --git a/main.go b/main.go
+index 3100561..f717a31 100644
+--- a/main.go
++++ b/main.go
+@@ -155,6 +155,23 @@ func main() {
+ 		if len(configs) == 0 {
+ 			log.Fatal("No configurations found")
+ 		}
++		if !flagWasSet("decoration") {
++			configured, err := configuredDecoration(configs)
++			if err != nil {
++				log.Fatal(err)
++			}
++			flagDecoration = configured
++		}
++		switch strings.ToLower(flagDecoration) {
++		case "none":
++			decoration = DecorationNone
++		case "plain":
++			decoration = DecorationPlain
++		case "fancy":
++			decoration = DecorationFancy
++		default:
++			log.Fatalf("Invalid decoration %s. Choices: none, plain, fancy.", flagDecoration)
++		}
+ 	}
+ 
+ 	for _, config := range configs {
+@@ -202,6 +219,33 @@ func main() {
+ 	log.Fatal(<-done)
+ }
+ 
++func flagWasSet(name string) bool {
++	set := false
++	globalFlags.Visit(func(f *flag.Flag) {
++		if f.Name == name {
++			set = true
++		}
++	})
++	return set
++}
++
++func configuredDecoration(configs []*Config) (string, error) {
++	configured := ""
++	for _, config := range configs {
++		if config.decoration == "" {
++			continue
++		}
++		if configured != "" && configured != config.decoration {
++			return "", fmt.Errorf("conflicting --decoration values in config file")
++		}
++		configured = config.decoration
++	}
++	if configured == "" {
++		return "plain", nil
++	}
++	return configured, nil
++}
++
+ func broadcast(outs []chan string, in <-chan string) {
+ 	for e := range in {
+ 		for _, out := range outs {
